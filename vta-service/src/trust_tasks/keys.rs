@@ -564,7 +564,9 @@ fn protocol_sign_refusal(
     use operations::keys::ProtocolSignRefusal as R;
     use operations::sign_formats::FormatRefusal as F;
     match refusal {
-        R::KeyNotActive(m) => reject_declared(doc, codes.failed_precondition, m),
+        R::KeyNotActive(m) | R::SignerDidTooLong(m) => {
+            reject_declared(doc, codes.failed_precondition, m)
+        }
         R::KeyTypeUnsupported(key_type) => super::helpers::reject_with_code(
             doc,
             declared_code(codes.key_type_unsupported),

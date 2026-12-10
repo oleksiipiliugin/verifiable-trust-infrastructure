@@ -470,6 +470,9 @@ pub enum ProtocolSignRefusal {
     /// `…:failedPrecondition` — the key is the caller's to use and not
     /// `active`.
     KeyNotActive(String),
+    /// `…:failedPrecondition` — the signer DID is longer than the response's
+    /// `signerDid` admits (`keys/sign-document/0.3` item 6).
+    SignerDidTooLong(String),
     /// `…:keyTypeUnsupported`, with the key's type.
     KeyTypeUnsupported(KeyType),
     /// A refusal of the request's own content.
@@ -881,7 +884,7 @@ pub(crate) async fn sign_document_under(
     // than the response's `signerDid` admits (an ML-DSA `did:key`) is refused
     // before anything is signed.
     if suites.contains(&Cryptosuite::MlDsa87Jcs2024) && signer.len() > SIGNER_DID_MAX_CHARS {
-        return Err(ProtocolSignRefusal::KeyNotActive(format!(
+        return Err(ProtocolSignRefusal::SignerDidTooLong(format!(
             "the signer DID is {} characters, longer than the {SIGNER_DID_MAX_CHARS} a \
              keys/sign-document response admits; sign as a shorter DID, such as a did:webvh",
             signer.len()
