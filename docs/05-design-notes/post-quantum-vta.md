@@ -2,7 +2,7 @@
 
 Status: **Draft — for review**; implementation in progress (the order of work in §10 records what has landed)
 Owner: Glenn Gore
-Last updated: 2026-12-08
+Last updated: 2026-12-10
 Prompted by: NSA *Immediate Actions to Push Toward Post-Quantum* (PP-26-4956,
 1–2 December 2026). The PDF refuses automated fetches, so the advisory's
 content here comes from secondary write-ups (sources at the end); check any
@@ -134,7 +134,7 @@ Chosen by §1's rule. "Upgrade" names where CNSA 2.0 would take it later.
 | Session tokens | **HS384** (RFC 7518) | Only the VTA verifies its own tokens, so a MAC suffices; standard JOSE; faster than today | — |
 | Key establishment, everywhere we choose | **HPKE KEM `0x647a` MLKEM768-X25519** (draft-ietf-hpke-pq), HKDF-SHA256, ChaCha20-Poly1305 | The exact suite TSP Rev 3 §8.2.1 uses, so one hybrid KEM across sealed transfer and messaging; `hpke` 0.15 (`hpke::kem::XWing`) already in the tree; hybrid keeps X25519 as a hedge against an ML-KEM implementation flaw | ML-KEM-1024 (`hpke` has `MlKem1024`) under a new info string |
 | TLS key exchange | **X25519MLKEM768** (RFC 10024), TLS 1.3 | The hybrid the public internet and AWS endpoints negotiate; pure ML-KEM-1024 would cut the VTA off from most servers | SecP384r1MLKEM1024 / ML-KEM-1024 per the CNSA 2.0 TLS profile |
-| Attestation signatures (DID, Data Integrity) | **Ed25519 + ML-DSA-44**, `mldsa44-jcs-2024` | What the VTI spec's examples and Appendix F name, what the W3C draft and the CCG suite both define, what `affinidi-data-integrity` 0.10 implements and `vtc-host` already publishes | ML-DSA-65 `mldsa65-jcs-2024`; ML-DSA-87 once a suite exists |
+| Attestation signatures (DID, Data Integrity) | **Ed25519 + ML-DSA-44**, `mldsa44-jcs-2024` | What the VTI spec's examples and Appendix F name, what the W3C draft and the CCG suite both define, what `affinidi-data-integrity` 0.10 implements and `vtc-host` already publishes | ML-DSA-65 `mldsa65-jcs-2024`; ML-DSA-87: the VTA now accepts `mldsa87-jcs-2024` proofs (experimental, not in the W3C draft) |
 | Operational signatures (Trust Task proofs, checkpoints, TSP) | **Ed25519 + ML-DSA-65**, `mldsa65-jcs-2024` | TSP Rev 3 §8.1 mandates ML-DSA-65 for a VID's signatures, and the W3C draft defines `mldsa65-jcs-2024`, so one key serves both | ML-DSA-87 |
 | Messaging key agreement | **X25519 + MLKEM768-X25519** | TSP Rev 3 §8.2.1; DIDComm has no post-quantum profile | ML-KEM-1024 hybrid |
 | DID log (update key) | Ed25519 `eddsa-jcs-2022` + pre-rotation | didwebvh 1.0 mandates it; pre-rotation's hash commitment is what makes it hold against AQ (§6.3) | a post-quantum log proof when the method allows one |

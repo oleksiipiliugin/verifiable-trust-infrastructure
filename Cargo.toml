@@ -1233,3 +1233,11 @@ type_complexity = "allow"
 # ever reports one, the fix is the same choice we faced here: patch it (fast,
 # and it will break again on the next minor bump) or cut the dependency edge
 # upstream (slower, permanent).
+
+# dev branch only: remove when affinidi-data-integrity 0.10.1 is released
+[patch.crates-io]
+affinidi-bbs = { git = "https://github.com/affinidi/affinidi-tdk-rs", rev = "3042682e5d8612f53804738c6366d0ceef6c8c9e" }
+affinidi-crypto = { git = "https://github.com/affinidi/affinidi-tdk-rs", rev = "3042682e5d8612f53804738c6366d0ceef6c8c9e" }
+affinidi-data-integrity = { git = "https://github.com/affinidi/affinidi-tdk-rs", rev = "3042682e5d8612f53804738c6366d0ceef6c8c9e" }
+affinidi-encoding = { git = "https://github.com/affinidi/affinidi-tdk-rs", rev = "3042682e5d8612f53804738c6366d0ceef6c8c9e" }
+affinidi-secrets-resolver = { git = "https://github.com/affinidi/affinidi-tdk-rs", rev = "3042682e5d8612f53804738c6366d0ceef6c8c9e" }

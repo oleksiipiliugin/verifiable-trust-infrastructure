@@ -59,6 +59,7 @@ use serde_json::Value as JsonValue;
 use affinidi_data_integrity::{DataIntegrityProof, crypto_suites::CryptoSuite};
 
 use super::purpose::{ProofPurpose, PurposeBound, PurposeVmResolver};
+use crate::data_integrity_suites::ACCEPTED_CRYPTOSUITES;
 
 /// The proofs on `proof_value` that this build can verify, whether it carries
 /// one or several.
@@ -308,9 +309,9 @@ pub async fn verify_proof_set(
 }
 
 /// VTI-KEY-222 over a verified set: where `published` names more than one
-/// algorithm, each one this build implements a cryptosuite for must be the
-/// algorithm of at least one proof in `proofs` (which [`accept_all`] has
-/// already required to verify).
+/// algorithm, each one a cryptosuite in [`ACCEPTED_CRYPTOSUITES`] covers must
+/// be the algorithm of at least one proof in `proofs` (which [`accept_all`]
+/// has already required to verify).
 pub fn require_published_algorithms(
     proofs: &[DataIntegrityProof],
     published: &[affinidi_secrets_resolver::secrets::KeyType],
@@ -319,7 +320,11 @@ pub fn require_published_algorithms(
         return Ok(());
     }
     for algorithm in published {
-        if CryptoSuite::default_for_key_type(*algorithm).is_none() {
+        // Not `default_for_key_type`: `mldsa87-jcs-2024` is accepted but no default.
+        if !ACCEPTED_CRYPTOSUITES
+            .iter()
+            .any(|s| s.compatible_key_types().contains(algorithm))
+        {
             continue;
         }
         let carried = proofs
@@ -846,6 +851,15 @@ mod tests {
         );
         assert!(
             require_published_algorithms(&[proof("eddsa-jcs-2022")], &[KeyType::Ed25519]).is_ok()
+        );
+        let with_87 = [KeyType::Ed25519, KeyType::MlDsa87];
+        assert!(require_published_algorithms(&[proof("eddsa-jcs-2022")], &with_87).is_err());
+        assert!(
+            require_published_algorithms(
+                &[proof("eddsa-jcs-2022"), proof("mldsa87-jcs-2024")],
+                &with_87
+            )
+            .is_ok()
         );
     }
 
