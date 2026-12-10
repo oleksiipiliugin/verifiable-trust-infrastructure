@@ -9,3 +9,7 @@
 pub use vti_specs::keys::sign_document::v0_2::{
     Payload as SignDocumentPayload, Response as SignDocumentResponse, error_codes,
 };
+
+/// `keys/sign-document/0.3`'s response: 0.2's, with the `mldsa87-jcs-2024`
+/// cryptosuite. What `VtaClient::sign_document` returns, at either version.
+pub use vti_specs::keys::sign_document::v0_3::Response as SignDocumentResponseV0_3;

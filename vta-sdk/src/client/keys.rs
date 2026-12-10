@@ -363,10 +363,14 @@ impl VtaClient {
         .await
     }
 
-    /// `keys/sign-document/0.1` — an `eddsa-jcs-2022` Data Integrity proof over
-    /// `document` from a key that never leaves the VTA, made as the DID the
-    /// document names in `issuer` or `controller`. `proof_purpose` is
+    /// `keys/sign-document/0.3` — a Data Integrity proof over `document` from a
+    /// key that never leaves the VTA, made as the DID the document names in
+    /// `issuer` or `controller`; the key decides the suite (`eddsa-jcs-2022`
+    /// for `ed25519`, `mldsa87-jcs-2024` for `mldsa87`). `proof_purpose` is
     /// `assertionMethod` when `None`.
+    ///
+    /// A VTA that does not serve 0.3 refuses it before doing anything, and the
+    /// same request is asked at 0.2, which signs `ed25519` keys only.
     ///
     /// Use the returned `document` exactly as it is: the proof covers every
     /// member sent. Needs the `sign-document` capability; `sign` does not
@@ -376,9 +380,8 @@ impl VtaClient {
         key: impl Into<KeyRef<'a>>,
         document: serde_json::Value,
         proof_purpose: Option<&str>,
-    ) -> Result<crate::protocols::key_management::sign_document::SignDocumentResponse, VtaError>
+    ) -> Result<crate::protocols::key_management::sign_document::SignDocumentResponseV0_3, VtaError>
     {
-        use crate::protocols::key_management::sign_document::SignDocumentPayload;
         let mut body = key_body(key.into());
         body["document"] = document;
         if let Some(purpose) = proof_purpose {
@@ -387,10 +390,20 @@ impl VtaClient {
         // Read back through the generated type, so a request the schema
         // refuses is refused here; sent as built, so the document is carried
         // whole.
-        serde_json::from_value::<SignDocumentPayload>(body.clone())
+        serde_json::from_value::<crate::specs::keys::sign_document::v0_3::Payload>(body.clone())
             .map_err(|e| VtaError::Validation(format!("keys/sign-document request: {e}")))?;
-        self.rpc_tt(trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_2, body, 30)
+        // Only `unsupportedType` / `unsupportedVersion` fall back: 0.2's
+        // response is 0.3's with one suite fewer.
+        match self
+            .rpc_tt(trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_3, body.clone(), 30)
             .await
+        {
+            Err(VtaError::UnsupportedTaskType { .. }) => {
+                self.rpc_tt(trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_2, body, 30)
+                    .await
+            }
+            other => other,
+        }
     }
 
     /// `keys/sign-csr/0.1` — a PKCS#10 certificate signing request (PEM) for a
