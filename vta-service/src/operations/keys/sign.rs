@@ -219,11 +219,7 @@ pub(super) async fn sign_payload_bytes(
         // call: `vta_keys::internal::sign` loads, signs, and zeroizes without
         // returning the secret to any caller.
         KeyOrigin::Internal => {
-            let expected = matches!(
-                (algorithm, &record.key_type),
-                (SignAlgorithm::EdDSA, KeyType::Ed25519) | (SignAlgorithm::ES256, KeyType::P256)
-            );
-            if !expected {
+            if !algorithm_fits_key(algorithm, &record.key_type) {
                 return Err(AppError::Validation(format!(
                     "algorithm {} incompatible with key type {}",
                     algorithm, record.key_type
@@ -232,10 +228,7 @@ pub(super) async fn sign_payload_bytes(
             vta_keys::internal::sign(internal_ks, key_id, payload).await?
         }
         KeyOrigin::Imported => {
-            if !matches!(
-                (algorithm, &record.key_type),
-                (SignAlgorithm::EdDSA, KeyType::Ed25519) | (SignAlgorithm::ES256, KeyType::P256)
-            ) {
+            if !algorithm_fits_key(algorithm, &record.key_type) {
                 return Err(AppError::Validation(format!(
                     "algorithm {} incompatible with key type {}",
                     algorithm, record.key_type
@@ -250,10 +243,7 @@ pub(super) async fn sign_payload_bytes(
         // Through key custody: a record whose path lies outside its context's
         // base is refused before anything is signed (`vta_keys::custody` rule 6).
         KeyOrigin::Derived => {
-            if !matches!(
-                (algorithm, &record.key_type),
-                (SignAlgorithm::EdDSA, KeyType::Ed25519) | (SignAlgorithm::ES256, KeyType::P256)
-            ) {
+            if !algorithm_fits_key(algorithm, &record.key_type) {
                 return Err(AppError::Validation(format!(
                     "algorithm {} incompatible with key type {}",
                     algorithm, record.key_type
@@ -325,6 +315,17 @@ pub(super) async fn sign_payload_bytes(
     .await?;
 
     Ok(signature_bytes)
+}
+
+/// Whether `algorithm` is the one `key_type` signs with: the key alone decides
+/// (RFC 8725 §2.1), so a mismatch signs nothing.
+fn algorithm_fits_key(algorithm: &SignAlgorithm, key_type: &KeyType) -> bool {
+    matches!(
+        (algorithm, key_type),
+        (SignAlgorithm::EdDSA, KeyType::Ed25519)
+            | (SignAlgorithm::ES256, KeyType::P256)
+            | (SignAlgorithm::MlDsa87, KeyType::MlDsa87)
+    )
 }
 
 /// Why [`sign_sshsig`] refused, where `keys/sign-sshsig/0.1` declares a code for
@@ -514,12 +515,13 @@ pub(super) async fn ensure_may_protocol_sign(
 }
 
 /// The active record `key_id` names for a protocol signing task, the
-/// algorithm the chokepoint signs it with, and its public key.
+/// algorithm the chokepoint signs it with, and its public key where it is a
+/// curve key (`None` for ML-DSA-87, which no certificate here carries).
 pub(super) async fn protocol_signing_key(
     keys_ks: &KeyspaceHandle,
     auth: &AuthClaims,
     key_id: &str,
-) -> Result<(KeyRecord, SignAlgorithm, vta_sdk::jws::JwsKey), ProtocolSignRefusal> {
+) -> Result<(KeyRecord, SignAlgorithm, Option<vta_sdk::jws::JwsKey>), ProtocolSignRefusal> {
     let record = load_record_in_caller_scope(keys_ks, auth, key_id).await?;
     // From here on, the key as stored: a name the caller gave may have resolved
     // in its own namespace (VTI-B084).
@@ -531,15 +533,17 @@ pub(super) async fn protocol_signing_key(
         )));
     }
     // The key alone decides the algorithm (RFC 8725 §2.1). The chokepoint signs
-    // Ed25519 and P-256; anything else this custodian does not implement.
+    // Ed25519, P-256 and ML-DSA-87; anything else this custodian does not
+    // implement.
     let algorithm = match record.key_type {
         KeyType::Ed25519 => SignAlgorithm::EdDSA,
         KeyType::P256 => SignAlgorithm::ES256,
+        KeyType::MlDsa87 => return Ok((record, SignAlgorithm::MlDsa87, None)),
         ref other => return Err(ProtocolSignRefusal::KeyTypeUnsupported(other.clone())),
     };
     let public = vta_sdk::jws::JwsKey::from_did_key(&format!("did:key:{}", record.public_key))
         .map_err(|e| AppError::Internal(format!("key {key_id}'s public key: {e}")))?;
-    Ok((record, algorithm, public))
+    Ok((record, algorithm, Some(public)))
 }
 
 /// `keys/sign-jws/0.1`: a compact JWS from a key that never leaves the VTA.
@@ -579,12 +583,13 @@ pub async fn sign_jws(
     // One name for the algorithm, used for the header, the audit row and the
     // answer alike, so none of them can describe a different signature.
     let core = core_algorithm(&algorithm)?;
-    let input = vta_signing::jws::prepare_jws(
-        core,
-        header,
-        payload,
-        crate::operations::sign_formats::x5c_leaf_is_key(&public),
-    )?;
+    // An `x5c` must certify the named key; no certificate here carries an
+    // ML-DSA key, so for one any `x5c` is refused.
+    let input =
+        vta_signing::jws::prepare_jws(core, header, payload, |leaf: &[u8]| match &public {
+            Some(public) => crate::operations::sign_formats::x5c_leaf_is_key(public)(leaf),
+            None => vta_signing::jws::refuse_x5c(leaf),
+        })?;
 
     let typ = header
         .get("typ")
@@ -626,6 +631,7 @@ fn core_algorithm(algorithm: &SignAlgorithm) -> Result<vta_signing::Algorithm, A
     match algorithm {
         SignAlgorithm::EdDSA => Ok(vta_signing::Algorithm::EdDsa),
         SignAlgorithm::ES256 => Ok(vta_signing::Algorithm::Es256),
+        SignAlgorithm::MlDsa87 => Ok(vta_signing::Algorithm::MlDsa87),
         other => Err(AppError::Internal(format!(
             "no signing core algorithm for {other}"
         ))),
@@ -670,7 +676,9 @@ pub async fn sign_csr(
     )
     .await?;
     let (record, algorithm, public) = protocol_signing_key(keys_ks, auth, key_id).await?;
-    let key = CsrKey::from_jws_key(&public)
+    let key = public
+        .as_ref()
+        .and_then(CsrKey::from_jws_key)
         .ok_or_else(|| ProtocolSignRefusal::KeyTypeUnsupported(record.key_type.clone()))?;
     check_csr_subject(subject)?;
     let info = certification_request_info(subject, alt_names, &key);
@@ -3104,5 +3112,232 @@ mod tests {
             detail.starts_with("subject=CN=Verifier san= sha256="),
             "{detail}"
         );
+    }
+
+    /// The raw ML-DSA-87 public key a record carries, without its multicodec.
+    fn ml_dsa_87_public(record: &KeyRecord) -> Vec<u8> {
+        let (_, bytes) = multibase::decode(&record.public_key).expect("multibase public key");
+        assert_eq!(&bytes[..2], &[0x92, 0x24], "mldsa-87-pub");
+        bytes[2..].to_vec()
+    }
+
+    /// `keys/sign-jws` with an `mldsa87` key: `alg: ML-DSA-87` from the key
+    /// (RFC 9964), the header asked for, and a signature over the signing
+    /// input that verifies under the key's public key and over nothing else.
+    #[tokio::test]
+    async fn sign_jws_with_an_ml_dsa_87_key_signs_alg_ml_dsa_87_under_the_key() {
+        use affinidi_crypto::ml_dsa::verify_ml_dsa_87;
+        let h = TestHarness::new().await;
+        let record = mint_of_type(&h, "verifier-mldsa87", KeyType::MlDsa87).await;
+        let auth = verifier(&h, vec![Capability::SignJws]).await;
+
+        let (token, alg) = jws(
+            &h,
+            &h.audit,
+            &auth,
+            "verifier-mldsa87",
+            serde_json::json!({ "typ": "oauth-authz-req+jwt", "kid": "did:example:v#key-1" }),
+            serde_json::json!({ "nonce": "n-1", "iat": 1_791_709_200 }),
+        )
+        .await
+        .expect("a sign-jws holder signs with an ML-DSA-87 key");
+
+        assert_eq!(alg, "ML-DSA-87");
+        alg.parse::<vta_sdk::protocols::key_management::sign_jws::SignJwsAlg>()
+            .expect("the response's alg is one keys/sign-jws declares");
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let (input, signature) = token.rsplit_once('.').unwrap();
+        let (header, payload) = input.split_once('.').unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(&b64.decode(header).unwrap()).unwrap();
+        assert_eq!(
+            header,
+            serde_json::json!({ "alg": "ML-DSA-87", "typ": "oauth-authz-req+jwt", "kid": "did:example:v#key-1" })
+        );
+        let signature = b64.decode(signature).unwrap();
+        assert_eq!(signature.len(), 4627, "a FIPS 204 ML-DSA-87 signature");
+        let public = ml_dsa_87_public(&record);
+        verify_ml_dsa_87(&public, input.as_bytes(), &signature)
+            .expect("verifies under the key's public key");
+
+        let tampered = format!(
+            "{}.{}",
+            input.split_once('.').unwrap().0,
+            b64.encode(r#"{"iat":1791709200,"nonce":"n-2"}"#)
+        );
+        assert_ne!(payload, tampered.split_once('.').unwrap().1);
+        assert!(
+            verify_ml_dsa_87(&public, tampered.as_bytes(), &signature).is_err(),
+            "a changed payload does not verify"
+        );
+        let other = mint_of_type(&h, "other-mldsa87", KeyType::MlDsa87).await;
+        assert!(
+            verify_ml_dsa_87(&ml_dsa_87_public(&other), input.as_bytes(), &signature).is_err(),
+            "nor under another key"
+        );
+    }
+
+    /// The header rules and the capability separation hold for an ML-DSA-87
+    /// key as for any other: refused members, an `x5c` (no certificate here
+    /// carries an ML-DSA key), `sign` alone, and no certificate request.
+    #[tokio::test]
+    async fn sign_jws_with_an_ml_dsa_87_key_keeps_the_header_and_capability_rules() {
+        use crate::operations::sign_formats::FormatRefusal;
+        let h = TestHarness::new().await;
+        mint_of_type(&h, "verifier-mldsa87", KeyType::MlDsa87).await;
+        let auth = verifier(&h, vec![Capability::SignJws, Capability::SignCsr]).await;
+        let sink = recording_sink(false);
+        let audit: vta_audit::SharedAuditSink = sink.clone();
+        let sign = |header: serde_json::Value| {
+            jws(
+                &h,
+                &audit,
+                &auth,
+                "verifier-mldsa87",
+                header,
+                serde_json::json!({ "a": 1 }),
+            )
+        };
+
+        for member in vta_signing::jws::FORBIDDEN_HEADER_MEMBERS {
+            let refused = sign(serde_json::json!({ *member: "ML-DSA-44" })).await;
+            assert!(
+                matches!(refused, Err(ProtocolSignRefusal::Format(FormatRefusal::HeaderMemberForbidden(ref m))) if m == member),
+                "{member}: {refused:?}"
+            );
+        }
+        for header in [
+            serde_json::json!({ "typ": 1 }),
+            serde_json::json!({ "x5c": [base64::engine::general_purpose::STANDARD.encode(b"leaf")] }),
+        ] {
+            let refused = sign(header.clone()).await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(ProtocolSignRefusal::Format(FormatRefusal::InvalidArgument(
+                        _
+                    )))
+                ),
+                "{header}: {refused:?}"
+            );
+        }
+        let csr_refused = csr(
+            &h,
+            &audit,
+            &auth,
+            "verifier-mldsa87",
+            serde_json::json!({ "subject": [{ "type": "CN", "value": "Verifier" }] }),
+        )
+        .await;
+        assert!(
+            matches!(
+                csr_refused,
+                Err(ProtocolSignRefusal::KeyTypeUnsupported(KeyType::MlDsa87))
+            ),
+            "{csr_refused:?}"
+        );
+        assert!(
+            sink.rows
+                .lock()
+                .await
+                .iter()
+                .all(|r| !r.action.starts_with("keys.sign")),
+            "a refusal signs nothing"
+        );
+
+        sign(serde_json::json!({ "typ": "JWT" }))
+            .await
+            .expect("signs");
+        let rows = sink.rows.lock().await;
+        let detail = rows
+            .iter()
+            .find(|r| r.action == "keys.sign-jws")
+            .and_then(|r| r.detail.as_deref())
+            .unwrap_or_default();
+        assert!(
+            detail.starts_with("alg=ML-DSA-87 typ=JWT sha256="),
+            "{detail}"
+        );
+        drop(rows);
+
+        let generic_only = verifier(&h, vec![Capability::Sign]).await;
+        let denied = jws(
+            &h,
+            &h.audit,
+            &generic_only,
+            "verifier-mldsa87",
+            serde_json::json!({}),
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(
+            matches!(denied, Err(ProtocolSignRefusal::App(AppError::Forbidden(ref m))) if m.contains("sign-jws")),
+            "{denied:?}"
+        );
+    }
+
+    /// `keys/sign` with an `mldsa87` key: `ML-DSA-87` signs the framed opaque
+    /// payload, never the bare bytes, and the algorithm must be the key's.
+    #[tokio::test]
+    async fn sign_payload_with_an_ml_dsa_87_key_signs_the_framed_payload() {
+        use affinidi_crypto::ml_dsa::verify_ml_dsa_87;
+        let h = TestHarness::new().await;
+        let record = mint_of_type(&h, "signer-mldsa87", KeyType::MlDsa87).await;
+        mint_of_type(&h, "signer-ed", KeyType::Ed25519).await;
+        let auth = verifier(&h, vec![Capability::Sign]).await;
+        let sign = |key_id: &'static str, algorithm: SignAlgorithm| {
+            let auth = auth.clone();
+            let h = &h;
+            async move {
+                sign_payload(
+                    &h.keys_ks,
+                    &h.imported_ks,
+                    &h.internal_ks,
+                    &h.contexts_ks,
+                    &h.acl_ks,
+                    &h.engine,
+                    &h.audit,
+                    &auth,
+                    key_id,
+                    b"caller bytes",
+                    &algorithm,
+                    SigningDomain::Opaque,
+                    "test",
+                )
+                .await
+            }
+        };
+
+        let body = sign("signer-mldsa87", SignAlgorithm::MlDsa87)
+            .await
+            .expect("signs");
+        assert_eq!(body.algorithm, SignAlgorithm::MlDsa87);
+        assert_eq!(
+            serde_json::to_value(&body.algorithm).unwrap(),
+            "ML-DSA-87",
+            "the JOSE name keys/sign declares"
+        );
+        let signature = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&body.signature)
+            .unwrap();
+        let public = ml_dsa_87_public(&record);
+        verify_ml_dsa_87(
+            &public,
+            &SigningDomain::Opaque.signing_input(b"caller bytes"),
+            &signature,
+        )
+        .expect("verifies over the framed payload");
+        assert!(verify_ml_dsa_87(&public, b"caller bytes", &signature).is_err());
+
+        for (key_id, algorithm) in [
+            ("signer-mldsa87", SignAlgorithm::EdDSA),
+            ("signer-ed", SignAlgorithm::MlDsa87),
+        ] {
+            let refused = sign(key_id, algorithm).await;
+            assert!(
+                matches!(refused, Err(AppError::Validation(ref m)) if m.contains("incompatible")),
+                "{key_id}: {refused:?}"
+            );
+        }
     }
 }

@@ -393,10 +393,11 @@ mod tests {
     }
 
     #[test]
-    fn a_token_signs_and_verifies_for_both_key_types() {
+    fn a_token_signs_and_verifies_for_every_key_type() {
         for secret in [
             SigningSecret::ed25519([3; 32]),
             SigningSecret::p256_from_slice(&[5; 32]).unwrap(),
+            SigningSecret::ml_dsa_87_from_slice(&[6; 32]).unwrap(),
         ] {
             let header = object(json!({ "typ": "at+jwt", "kid": "key-1" }));
             let payload = object(json!({ "sub": "agent", "n": 1 }));
@@ -417,23 +418,95 @@ mod tests {
 
     #[test]
     fn making_the_signature_yourself_gives_the_same_token_as_signing_in_one_call() {
-        let secret = SigningSecret::ed25519([3; 32]);
         let header = object(json!({ "typ": "JWT" }));
         let payload = object(json!({ "a": 1 }));
+        for (secret, algorithm) in [
+            (SigningSecret::ed25519([3; 32]), Algorithm::EdDsa),
+            (
+                SigningSecret::ml_dsa_87_from_slice(&[3; 32]).unwrap(),
+                Algorithm::MlDsa87,
+            ),
+        ] {
+            let input = prepare_jws(
+                secret.algorithm(),
+                &header,
+                JwsPayload::Json(&payload),
+                refuse_x5c,
+            )
+            .unwrap();
+            let in_phases = finish_jws(&input, &secret.sign_message(input.bytes()));
 
-        let input = prepare_jws(
-            secret.algorithm(),
-            &header,
-            JwsPayload::Json(&payload),
+            assert_eq!(input.algorithm(), algorithm);
+            assert_eq!(
+                in_phases,
+                sign_jws(&secret, &header, JwsPayload::Json(&payload), refuse_x5c).unwrap()
+            );
+        }
+    }
+
+    /// RFC 9964: `alg: ML-DSA-87`, and the signature segment is the raw
+    /// 4,627-byte ML-DSA-87 signature over the signing input, verifiable with
+    /// `affinidi-crypto` alone. Pinned for a fixed seed.
+    #[test]
+    fn an_ml_dsa_87_token_is_the_golden_vector() {
+        let secret = SigningSecret::ml_dsa_87_from_slice(&[0x5A; 32]).unwrap();
+        let header = object(json!({ "typ": "JWT", "kid": "key-1" }));
+        let payload = object(json!({ "sub": "agent", "iat": 1_791_709_200 }));
+
+        let jws = sign_jws(&secret, &header, JwsPayload::Json(&payload), refuse_x5c).unwrap();
+
+        let (input, signature) = jws.rsplit_once('.').unwrap();
+        assert_eq!(
+            input,
+            format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(r#"{"alg":"ML-DSA-87","kid":"key-1","typ":"JWT"}"#),
+                URL_SAFE_NO_PAD.encode(r#"{"iat":1791709200,"sub":"agent"}"#)
+            )
+        );
+        let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        assert_eq!(signature.len(), 4627);
+        affinidi_crypto::ml_dsa::verify_ml_dsa_87(
+            secret.public_key().as_bytes(),
+            input.as_bytes(),
+            &signature,
+        )
+        .expect("verifies over the signing input, with the empty context");
+        assert_eq!(
+            hex::encode(Sha256::digest(jws.as_bytes())),
+            "adcb550435833608522eac7e8863c2e2ca202bdeba77112e44f474035aded33c"
+        );
+    }
+
+    #[test]
+    fn an_ml_dsa_87_token_does_not_verify_under_another_algorithm_or_after_tampering() {
+        let secret = SigningSecret::ml_dsa_87_from_slice(&[3; 32]).unwrap();
+        let jws = sign_jws(
+            &secret,
+            &Map::new(),
+            JwsPayload::Base64Url("QQ"),
             refuse_x5c,
         )
         .unwrap();
-        let in_phases = finish_jws(&input, &secret.sign_message(input.bytes()));
 
-        assert_eq!(input.algorithm(), Algorithm::EdDsa);
+        assert!(matches!(
+            verify_jws(&jws, &SigningSecret::ed25519([3; 32]).public_key()),
+            Err(VerifyError::Algorithm { .. })
+        ));
         assert_eq!(
-            in_phases,
-            sign_jws(&secret, &header, JwsPayload::Json(&payload), refuse_x5c).unwrap()
+            verify_jws(
+                &jws,
+                &SigningSecret::ml_dsa_87_from_slice(&[4; 32])
+                    .unwrap()
+                    .public_key()
+            ),
+            Err(VerifyError::Signature)
+        );
+        let mut parts: Vec<String> = jws.split('.').map(str::to_string).collect();
+        parts[1] = URL_SAFE_NO_PAD.encode("changed");
+        assert_eq!(
+            verify_jws(&parts.join("."), &secret.public_key()),
+            Err(VerifyError::Signature)
         );
     }
 

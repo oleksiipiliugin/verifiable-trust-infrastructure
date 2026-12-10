@@ -6,7 +6,8 @@ that signs with keys of its own.
 
 It holds everything that is the same wherever a key signs:
 
-- **Keys** — `SigningSecret` holds an Ed25519 seed or a P-256 scalar, zeroizes
+- **Keys** — `SigningSecret` holds an Ed25519 seed, a P-256 scalar or an
+  ML-DSA-87 seed (signing pure, deterministic, empty context), zeroizes
   it on drop and signs; `PublicKey` verifies and converts to and from a
   `did:key`; the `Signer` trait is what a hardware or remote key implements.
 - **Framing** — what a signature over bytes the signer did not build means

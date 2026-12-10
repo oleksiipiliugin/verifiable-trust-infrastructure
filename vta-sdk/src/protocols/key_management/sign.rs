@@ -15,6 +15,9 @@ pub enum SignAlgorithm {
     /// ECDSA with P-256 / ES256 signing.
     #[serde(rename = "ES256", alias = "es256")]
     ES256,
+    /// ML-DSA-87 (FIPS 204) signing, with an `mldsa87` key.
+    #[serde(rename = "ML-DSA-87")]
+    MlDsa87,
 }
 
 // The framing a signature over bytes the VTA cannot inspect carries, and the
@@ -75,6 +78,7 @@ impl std::fmt::Display for SignAlgorithm {
         match self {
             SignAlgorithm::EdDSA => write!(f, "eddsa"),
             SignAlgorithm::ES256 => write!(f, "es256"),
+            SignAlgorithm::MlDsa87 => write!(f, "ML-DSA-87"),
         }
     }
 }

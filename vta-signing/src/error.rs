@@ -6,9 +6,9 @@ use crate::{Algorithm, FormatRefusal};
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SecretError {
-    /// An Ed25519 seed is exactly 32 bytes.
+    /// An Ed25519 or ML-DSA-87 seed is exactly 32 bytes.
     Length { expected: usize, got: usize },
-    /// The bytes are not a valid P-256 scalar.
+    /// The bytes are not a valid key (a P-256 scalar out of range).
     Invalid(String),
 }
 
@@ -41,7 +41,7 @@ impl fmt::Display for KeyParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Multibase(reason) => write!(f, "not valid multibase: {reason}"),
-            Self::UnsupportedCodec => write!(f, "not an Ed25519 or P-256 public key"),
+            Self::UnsupportedCodec => write!(f, "not an Ed25519, P-256 or ML-DSA-87 public key"),
             Self::InvalidKey(reason) => write!(f, "not a valid public key: {reason}"),
         }
     }

@@ -6,9 +6,10 @@
 //!
 //! What is here is what stays the same wherever a key signs:
 //!
-//! - [`SigningSecret`], [`PublicKey`] and the [`Signer`] trait: an Ed25519 or
-//!   P-256 key that signs a message and zeroizes itself on drop, its public
-//!   half, and the interface a hardware or remote key can implement too.
+//! - [`SigningSecret`], [`PublicKey`] and the [`Signer`] trait: an Ed25519,
+//!   P-256 or ML-DSA-87 key that signs a message and zeroizes itself on drop,
+//!   its public half, and the interface a hardware or remote key can implement
+//!   too.
 //! - [`framing`]: what a signature over bytes the signer did not build means.
 //! - [`jws`]: the header rules, the RFC 8785 signing input and the compact
 //!   serialisation of `keys/sign-jws/0.1`, and verification.
@@ -42,5 +43,8 @@ mod refusal;
 pub mod sshsig;
 
 pub use error::{KeyParseError, SecretError, SignError, VerifyError};
-pub use key::{Algorithm, PublicKey, Signer, SigningSecret, decode_ed25519_public_key_multibase};
+pub use key::{
+    Algorithm, ML_DSA_87_PUBLIC_KEY_LEN, PublicKey, Signer, SigningSecret,
+    decode_ed25519_public_key_multibase,
+};
 pub use refusal::FormatRefusal;

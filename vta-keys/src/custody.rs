@@ -949,8 +949,9 @@ impl RecordKey {
     }
 
     /// Sign `message` with the record's key, as its key type says: EdDSA for
-    /// Ed25519, ES256 for P-256. The secret is built in zeroizing memory and
-    /// dropped here; only the signature leaves. Any other key type is refused.
+    /// Ed25519, ES256 for P-256, ML-DSA-87 for ML-DSA-87. The secret is built
+    /// in zeroizing memory and dropped here; only the signature leaves. Any
+    /// other key type is refused.
     pub fn sign_message(&self, message: &[u8]) -> Result<Vec<u8>, AppError> {
         let secret = match self.key_type {
             KeyType::P256 => {
@@ -960,6 +961,12 @@ impl RecordKey {
                 let bytes = self.ed25519_signing_key_bytes()?;
                 vta_signing::SigningSecret::ed25519_from_slice(bytes.as_slice())
                     .map_err(|e| AppError::Internal(format!("invalid Ed25519 key: {e}")))?
+            }
+            // The FIPS 204 seed the record's public key was derived from.
+            KeyType::MlDsa87 => {
+                let secret = self.root.derive_ml_dsa_87(&self.path_str)?;
+                vta_signing::SigningSecret::ml_dsa_87_from_slice(secret.get_private_bytes())
+                    .map_err(|e| AppError::Internal(format!("invalid ML-DSA-87 key: {e}")))?
             }
             ref other => {
                 return Err(AppError::Validation(format!(

@@ -12188,6 +12188,7 @@ dependencies = [
 name = "vta-signing"
 version = "0.1.0"
 dependencies = [
+ "affinidi-crypto",
  "base64 0.23.1",
  "ed25519-dalek 3.0.0",
  "hex",

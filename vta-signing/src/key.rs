@@ -7,6 +7,11 @@ use crate::{KeyParseError, SecretError, SignError, VerifyError};
 
 const ED25519_PUB_CODEC: [u8; 2] = [0xed, 0x01];
 const P256_PUB_CODEC: [u8; 2] = [0x80, 0x24];
+/// `mldsa-87-pub` (0x1212), varint-encoded.
+const ML_DSA_87_PUB_CODEC: [u8; 2] = [0x92, 0x24];
+
+/// The length of an encoded ML-DSA-87 public key (FIPS 204).
+pub const ML_DSA_87_PUBLIC_KEY_LEN: usize = 2592;
 
 /// The JOSE algorithm a key signs with, fixed by the key and never by the
 /// caller (RFC 8725 §2.1).
@@ -17,6 +22,8 @@ pub enum Algorithm {
     EdDsa,
     /// ECDSA over P-256 with SHA-256.
     Es256,
+    /// ML-DSA-87 (FIPS 204), pure and with the empty context (RFC 9964).
+    MlDsa87,
 }
 
 impl Algorithm {
@@ -25,6 +32,7 @@ impl Algorithm {
         match self {
             Self::EdDsa => "EdDSA",
             Self::Es256 => "ES256",
+            Self::MlDsa87 => "ML-DSA-87",
         }
     }
 
@@ -33,6 +41,7 @@ impl Algorithm {
         match name {
             "EdDSA" => Some(Self::EdDsa),
             "ES256" => Some(Self::Es256),
+            "ML-DSA-87" => Some(Self::MlDsa87),
             _ => None,
         }
     }
@@ -46,6 +55,8 @@ pub enum PublicKey {
     Ed25519([u8; 32]),
     /// The 33-byte compressed SEC1 point of a P-256 public key.
     P256([u8; 33]),
+    /// The 2,592-byte encoded ML-DSA-87 public key.
+    MlDsa87(Box<[u8; ML_DSA_87_PUBLIC_KEY_LEN]>),
 }
 
 impl PublicKey {
@@ -54,6 +65,7 @@ impl PublicKey {
         match self {
             Self::Ed25519(_) => Algorithm::EdDsa,
             Self::P256(_) => Algorithm::Es256,
+            Self::MlDsa87(_) => Algorithm::MlDsa87,
         }
     }
 
@@ -62,6 +74,7 @@ impl PublicKey {
         match self {
             Self::Ed25519(key) => key,
             Self::P256(key) => key,
+            Self::MlDsa87(key) => key.as_slice(),
         }
     }
 
@@ -86,6 +99,12 @@ impl PublicKey {
                 key.verify(message, &signature)
                     .map_err(|_| VerifyError::Signature)
             }
+            // A signature of the wrong length is a signature that does not
+            // verify, as for the curves above.
+            Self::MlDsa87(key) => {
+                affinidi_crypto::ml_dsa::verify_ml_dsa_87(key.as_slice(), message, signature)
+                    .map_err(|_| VerifyError::Signature)
+            }
         }
     }
 
@@ -95,6 +114,7 @@ impl PublicKey {
         let mut prefixed = match self {
             Self::Ed25519(_) => ED25519_PUB_CODEC.to_vec(),
             Self::P256(_) => P256_PUB_CODEC.to_vec(),
+            Self::MlDsa87(_) => ML_DSA_87_PUB_CODEC.to_vec(),
         };
         prefixed.extend_from_slice(self.as_bytes());
         multibase::encode(multibase::Base::Base58Btc, prefixed)
@@ -106,7 +126,8 @@ impl PublicKey {
     }
 
     /// A public key from a `did:key` or from the multibase string alone. Only
-    /// the Ed25519 and P-256 multicodecs name a key this crate signs with.
+    /// the Ed25519, P-256 and ML-DSA-87 multicodecs name a key this crate
+    /// signs with.
     pub fn from_did_key(did_or_multibase: &str) -> Result<Self, KeyParseError> {
         let multibase_text = did_or_multibase
             .strip_prefix("did:key:")
@@ -127,6 +148,16 @@ impl PublicKey {
                 p256::ecdsa::VerifyingKey::from_sec1_bytes(&key)
                     .map_err(|e| KeyParseError::InvalidKey(e.to_string()))?;
                 Ok(Self::P256(key))
+            }
+            Some(prefix) if prefix == ML_DSA_87_PUB_CODEC => {
+                let key: Box<[u8; ML_DSA_87_PUBLIC_KEY_LEN]> = raw[2..]
+                    .to_vec()
+                    .into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| {
+                        KeyParseError::InvalidKey("an ML-DSA-87 key is 2592 bytes".into())
+                    })?;
+                Ok(Self::MlDsa87(key))
             }
             _ => Err(KeyParseError::UnsupportedCodec),
         }
@@ -163,17 +194,22 @@ pub trait Signer {
     /// The public half.
     fn public_key(&self) -> PublicKey;
 
-    /// The signature of exactly `message`: 64 bytes for both algorithms (for
-    /// ES256, the fixed-width `r || s` a JWS carries).
+    /// The signature of exactly `message`: 64 bytes for EdDSA and ES256 (for
+    /// ES256, the fixed-width `r || s` a JWS carries), 4,627 for ML-DSA-87.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignError>;
 }
 
 enum Key {
     Ed25519(Zeroizing<[u8; 32]>),
     P256(p256::ecdsa::SigningKey),
+    /// Expanded once; ml-dsa zeroizes it on drop.
+    MlDsa87 {
+        key: affinidi_crypto::ml_dsa::MlDsaExpandedKey,
+        public: Box<[u8; ML_DSA_87_PUBLIC_KEY_LEN]>,
+    },
 }
 
-/// An Ed25519 or P-256 signing key held in memory.
+/// An Ed25519, P-256 or ML-DSA-87 signing key held in memory.
 ///
 /// The secret is zeroized when the value is dropped, and never appears in its
 /// `Debug` output.
@@ -226,6 +262,33 @@ impl SigningSecret {
         })
     }
 
+    /// An ML-DSA-87 key from its 32-byte FIPS 204 seed `ξ`, the private form
+    /// the VTA derives and `affinidi-crypto` signs from.
+    pub fn ml_dsa_87_from_slice(seed: &[u8]) -> Result<Self, SecretError> {
+        let mut held = Zeroizing::new([0u8; 32]);
+        if seed.len() != held.len() {
+            return Err(SecretError::Length {
+                expected: held.len(),
+                got: seed.len(),
+            });
+        }
+        held.copy_from_slice(seed);
+        let public = affinidi_crypto::ml_dsa::generate_ml_dsa_87(Some(&held))
+            .public_bytes
+            .clone()
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| SecretError::Invalid("ML-DSA-87 public key length".into()))?;
+        let key = affinidi_crypto::ml_dsa::MlDsaExpandedKey::from_seed(
+            affinidi_crypto::KeyType::MlDsa87,
+            held.as_slice(),
+        )
+        .map_err(|e| SecretError::Invalid(e.to_string()))?;
+        Ok(Self {
+            key: Key::MlDsa87 { key, public },
+        })
+    }
+
     /// The signature of exactly `message`. It cannot fail: use
     /// [`Signer::sign`] where the signer may be one that can.
     pub fn sign_message(&self, message: &[u8]) -> Vec<u8> {
@@ -239,6 +302,8 @@ impl SigningSecret {
                 let signature: p256::ecdsa::Signature = key.sign(message);
                 signature.to_bytes().to_vec()
             }
+            // Pure ML-DSA, deterministic, empty context (FIPS 204 §5.2).
+            Key::MlDsa87 { key, .. } => key.sign(message),
         }
     }
 }
@@ -248,6 +313,7 @@ impl Signer for SigningSecret {
         match self.key {
             Key::Ed25519(_) => Algorithm::EdDsa,
             Key::P256(_) => Algorithm::Es256,
+            Key::MlDsa87 { .. } => Algorithm::MlDsa87,
         }
     }
 
@@ -264,6 +330,7 @@ impl Signer for SigningSecret {
                 compressed.copy_from_slice(point.as_bytes());
                 PublicKey::P256(compressed)
             }
+            Key::MlDsa87 { public, .. } => PublicKey::MlDsa87(public.clone()),
         }
     }
 
@@ -351,6 +418,7 @@ mod tests {
         for secret in [
             SigningSecret::ed25519([1; 32]),
             SigningSecret::p256_from_slice(&[2; 32]).unwrap(),
+            SigningSecret::ml_dsa_87_from_slice(&[3; 32]).unwrap(),
         ] {
             assert_eq!(secret.sign_message(b"same"), secret.sign_message(b"same"));
             assert_ne!(secret.sign_message(b"same"), secret.sign_message(b"other"));
@@ -496,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_jose_name_reads_back_to_its_algorithm_and_others_are_refused() {
-        for algorithm in [Algorithm::EdDsa, Algorithm::Es256] {
+        for algorithm in [Algorithm::EdDsa, Algorithm::Es256, Algorithm::MlDsa87] {
             assert_eq!(
                 Algorithm::from_jose_name(algorithm.jose_name()),
                 Some(algorithm)
@@ -504,6 +572,7 @@ mod tests {
         }
         assert_eq!(Algorithm::from_jose_name("ES256K"), None);
         assert_eq!(Algorithm::from_jose_name("none"), None);
+        assert_eq!(Algorithm::from_jose_name("ML-DSA-44"), None);
     }
 
     #[test]
@@ -533,5 +602,110 @@ mod tests {
                 got: 31
             })
         ));
+    }
+
+    #[test]
+    fn an_ml_dsa_87_key_signs_what_its_public_half_verifies() {
+        let secret = SigningSecret::ml_dsa_87_from_slice(&[7; 32]).unwrap();
+        let signature = secret.sign(b"message").unwrap();
+
+        assert_eq!(signature.len(), 4627);
+        let public = secret.public_key();
+        assert_eq!(public.as_bytes().len(), ML_DSA_87_PUBLIC_KEY_LEN);
+        assert_eq!(public.verify(b"message", &signature), Ok(()));
+        assert_eq!(
+            public.verify(b"another", &signature),
+            Err(VerifyError::Signature)
+        );
+        assert_eq!(
+            public.verify(b"message", &signature[..64]),
+            Err(VerifyError::Signature)
+        );
+        assert_eq!(secret.algorithm(), Algorithm::MlDsa87);
+        assert_eq!(public.algorithm(), Algorithm::MlDsa87);
+    }
+
+    /// Pure ML-DSA-87, deterministic, empty context: the key and signature
+    /// `affinidi-crypto` makes from the same seed, which the VTA's other
+    /// ML-DSA signers use.
+    #[test]
+    fn an_ml_dsa_87_signature_is_the_one_affinidi_crypto_makes() {
+        let seed = [42u8; 32];
+        let secret = SigningSecret::ml_dsa_87_from_slice(&seed).unwrap();
+        let reference = affinidi_crypto::ml_dsa::generate_ml_dsa_87(Some(&seed));
+
+        let signature = secret.sign_message(b"hash data");
+
+        assert_eq!(
+            signature,
+            affinidi_crypto::ml_dsa::sign_ml_dsa_87(&seed, b"hash data").unwrap()
+        );
+        assert_eq!(
+            secret.public_key().as_bytes(),
+            reference.public_bytes.as_slice()
+        );
+        affinidi_crypto::ml_dsa::verify_ml_dsa_87(
+            &reference.public_bytes,
+            b"hash data",
+            &signature,
+        )
+        .expect("the reference verifier accepts it");
+    }
+
+    /// A fixed seed gives a fixed key and signature: a change to either is a
+    /// change to every ML-DSA-87 signature the VTA has made.
+    #[test]
+    fn an_ml_dsa_87_key_from_a_fixed_seed_signs_the_golden_vector() {
+        use sha2::{Digest, Sha256};
+        let secret = SigningSecret::ml_dsa_87_from_slice(&[0x5A; 32]).unwrap();
+
+        let signature = secret.sign_message(b"vta-signing ML-DSA-87 golden vector");
+
+        assert_eq!(
+            hex::encode(Sha256::digest(secret.public_key().as_bytes())),
+            "0d716eae5161d6c643028de9f983c092a659ce1beb6cf79d709f51ab9575a232"
+        );
+        assert_eq!(
+            hex::encode(Sha256::digest(&signature)),
+            "815e1ed70bb06fb655b084883b66d61b4aabdd09d611ef9449c237aeca6229dd"
+        );
+    }
+
+    #[test]
+    fn an_ml_dsa_87_did_key_reads_back_and_a_truncated_one_is_refused() {
+        let key = SigningSecret::ml_dsa_87_from_slice(&[8; 32])
+            .unwrap()
+            .public_key();
+
+        assert_eq!(PublicKey::from_did_key(&key.to_did_key()), Ok(key.clone()));
+        assert_eq!(
+            PublicKey::from_did_key(&key.to_multibase()),
+            Ok(key.clone())
+        );
+        let mut truncated = ML_DSA_87_PUB_CODEC.to_vec();
+        truncated.extend_from_slice(&key.as_bytes()[..100]);
+        assert!(matches!(
+            PublicKey::from_did_key(&multibase::encode(multibase::Base::Base58Btc, truncated)),
+            Err(KeyParseError::InvalidKey(_))
+        ));
+    }
+
+    #[test]
+    fn an_ml_dsa_87_seed_must_be_32_bytes() {
+        assert!(matches!(
+            SigningSecret::ml_dsa_87_from_slice(&[7; 31]),
+            Err(SecretError::Length {
+                expected: 32,
+                got: 31
+            })
+        ));
+        let shown = format!(
+            "{:?}",
+            SigningSecret::ml_dsa_87_from_slice(&[0xAB; 32]).unwrap()
+        );
+        assert!(
+            shown.contains("MlDsa87") && !shown.contains("171"),
+            "{shown}"
+        );
     }
 }
