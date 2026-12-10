@@ -125,12 +125,21 @@ const SIGNING: &[KeyType] = &[
     KeyType::P256,
     KeyType::Mldsa44,
     KeyType::Mldsa65,
+    KeyType::Mldsa87,
+];
+
+/// [`SIGNING`] less ML-DSA-87: no Data Integrity suite signs with it yet.
+const ATTESTING: &[KeyType] = &[
+    KeyType::Ed25519,
+    KeyType::P256,
+    KeyType::Mldsa44,
+    KeyType::Mldsa65,
 ];
 
 static ATTESTATION: RoleRegistration = RoleRegistration {
     role: IdentityKeyRole::Attestation,
     relationship: Some(DidVerificationRelationship::AssertionMethod),
-    key_types: SIGNING,
+    key_types: ATTESTING,
     custody: Custody::VtaOnly,
     on_service_identity: true,
 };

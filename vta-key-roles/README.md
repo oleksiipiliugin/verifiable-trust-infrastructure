@@ -23,8 +23,9 @@ It also holds the **role model and the document** (VTI-KEY-070 – 075, 090 – 
 - `render`: role keys into `verificationMethod`, the relationships, top-level
   `keyRoles` and `keyAssurance`, with both terms defined in `@context`, CID
   `revoked` for a key revoked for compromise, and fragments derived from the key.
-  Ed25519, P-256, ML-DSA-44 and ML-DSA-65 render as `Multikey`; `messaging` is
-  X25519 only.
+  Ed25519, P-256, ML-DSA-44, ML-DSA-65 and ML-DSA-87 render as `Multikey`; `messaging` is
+  X25519 only, and `attestation` refuses ML-DSA-87 until a Data Integrity suite
+  signs with it.
 - `check_key_role_identity`: whether a document is a key-role identity, refusing
   every other with `vta/dids:notKeyRoleIdentity` and never guessing a role;
   `is_single_key_identity` is the line the level-1 webvh tasks stay behind.

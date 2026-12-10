@@ -727,6 +727,7 @@ pub async fn derive_secret_in_base(
         KeyType::X25519 => root.derive_x25519(path),
         KeyType::MlDsa44 => root.derive_ml_dsa_44(path),
         KeyType::MlDsa65 => root.derive_ml_dsa_65(path),
+        KeyType::MlDsa87 => root.derive_ml_dsa_87(path),
         other => Err(AppError::Validation(format!(
             "a {other} key cannot be derived as a resolver secret"
         ))),
@@ -977,6 +978,7 @@ impl RecordKey {
             KeyType::X25519 => secret_pair(self.root.derive_x25519(&self.path_str)?)?,
             KeyType::MlDsa44 => secret_pair(self.root.derive_ml_dsa_44(&self.path_str)?)?,
             KeyType::MlDsa65 => secret_pair(self.root.derive_ml_dsa_65(&self.path_str)?)?,
+            KeyType::MlDsa87 => secret_pair(self.root.derive_ml_dsa_87(&self.path_str)?)?,
             KeyType::P256 => {
                 let p256 = self.root.derive_p256(&self.path_str)?;
                 let point = p256.secret_key.public_key().to_sec1_point(true);

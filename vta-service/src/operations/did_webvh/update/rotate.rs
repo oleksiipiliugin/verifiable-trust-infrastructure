@@ -412,7 +412,11 @@ async fn own_identity_secrets(
     let mut secrets = Vec::new();
     for r in rotated {
         let secret = match r.key_type {
-            KeyType::Ed25519 | KeyType::X25519 | KeyType::MlDsa44 | KeyType::MlDsa65 => {
+            KeyType::Ed25519
+            | KeyType::X25519
+            | KeyType::MlDsa44
+            | KeyType::MlDsa65
+            | KeyType::MlDsa87 => {
                 crate::keys::custody::derive_secret_in_base(
                     keys_ks,
                     engine,

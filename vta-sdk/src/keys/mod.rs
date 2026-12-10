@@ -28,6 +28,11 @@ pub enum KeyType {
     /// consumes the key, never by the holder. Not duplication to be tidied
     /// away.
     MlDsa65,
+    /// ML-DSA-87 (FIPS 204) post-quantum signing key.
+    ///
+    /// NIST security category 5, the parameter set NSA CNSA 2.0 requires for
+    /// national security systems.
+    MlDsa87,
 }
 
 /// Which of the two independent quantum-resistance questions a key answers, and
@@ -96,12 +101,14 @@ impl KeyType {
         match self {
             KeyType::Ed25519 | KeyType::P256 => QuantumPosture::ClassicalSigning,
             KeyType::X25519 => QuantumPosture::ClassicalKeyAgreement,
-            KeyType::MlDsa44 | KeyType::MlDsa65 => QuantumPosture::PostQuantumSigning,
             // No wildcard: `#[non_exhaustive]` binds other crates, not this one.
             // A new key type must state its axis rather than inherit a default,
             // because the default that would be chosen ("classical") is a claim
             // about security, and the wrong one for the next PQC algorithm
             // added.
+            KeyType::MlDsa44 | KeyType::MlDsa65 | KeyType::MlDsa87 => {
+                QuantumPosture::PostQuantumSigning
+            }
         }
     }
 }
@@ -312,13 +319,14 @@ impl KeyType {
             KeyType::P256 => &[0x80, 0x24],    // p256-pub (0x1200)
             KeyType::MlDsa44 => &[0x90, 0x24], // mldsa-44-pub (0x1210)
             KeyType::MlDsa65 => &[0x91, 0x24], // mldsa-65-pub (0x1211)
+            KeyType::MlDsa87 => &[0x92, 0x24], // mldsa-87-pub (0x1212)
         }
     }
 
     /// The multicodec prefix for this key type's **private** half.
     ///
     /// ML-DSA private material is the 32-byte seed xi, so these are the
-    /// `-priv-seed` codecs (0x131a / 0x131b), not the multi-kilobyte expanded
+    /// `-priv-seed` codecs (0x131a / 0x131b / 0x131c), not the multi-kilobyte expanded
     /// private codecs at 0x1317-0x1318. The seed is what lets an ML-DSA key be
     /// re-derived from the BIP-32 chain, which is the only reason a *derived*
     /// post-quantum key is possible at all — so the choice is load-bearing
@@ -332,6 +340,7 @@ impl KeyType {
             KeyType::P256 => &[0x86, 0x26],    // p256-priv (0x1306)
             KeyType::MlDsa44 => &[0x9a, 0x26], // mldsa-44-priv-seed (0x131a)
             KeyType::MlDsa65 => &[0x9b, 0x26], // mldsa-65-priv-seed (0x131b)
+            KeyType::MlDsa87 => &[0x9c, 0x26], // mldsa-87-priv-seed (0x131c)
         }
     }
 
@@ -359,6 +368,7 @@ impl KeyType {
             KeyType::P256,
             KeyType::MlDsa44,
             KeyType::MlDsa65,
+            KeyType::MlDsa87,
         ]
         .into_iter()
         .find(|k| bytes.starts_with(k.multicodec_public()))
@@ -385,6 +395,7 @@ impl std::fmt::Display for KeyType {
             KeyType::P256 => write!(f, "p256"),
             KeyType::MlDsa44 => write!(f, "mldsa44"),
             KeyType::MlDsa65 => write!(f, "mldsa65"),
+            KeyType::MlDsa87 => write!(f, "mldsa87"),
         }
     }
 }
@@ -420,6 +431,7 @@ mod tests {
             KeyType::P256,
             KeyType::MlDsa44,
             KeyType::MlDsa65,
+            KeyType::MlDsa87,
         ] {
             let serde_spelling = serde_json::to_string(&kt).expect("serialises");
             assert_eq!(
@@ -445,6 +457,7 @@ mod tests {
             (KeyType::P256, "p256"),
             (KeyType::MlDsa44, "mldsa44"),
             (KeyType::MlDsa65, "mldsa65"),
+            (KeyType::MlDsa87, "mldsa87"),
         ] {
             assert_eq!(
                 serde_json::to_string(&kt).unwrap(),
@@ -471,6 +484,8 @@ mod tests {
         assert_eq!(KeyType::MlDsa65.multicodec_public(), &[0x91, 0x24]); // 0x1211
         assert_eq!(KeyType::MlDsa44.multicodec_private(), &[0x9a, 0x26]); // 0x131a
         assert_eq!(KeyType::MlDsa65.multicodec_private(), &[0x9b, 0x26]); // 0x131b
+        assert_eq!(KeyType::MlDsa87.multicodec_public(), &[0x92, 0x24]); // 0x1212
+        assert_eq!(KeyType::MlDsa87.multicodec_private(), &[0x9c, 0x26]); // 0x131c
 
         let all = [
             KeyType::Ed25519,
@@ -478,6 +493,7 @@ mod tests {
             KeyType::P256,
             KeyType::MlDsa44,
             KeyType::MlDsa65,
+            KeyType::MlDsa87,
         ];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
@@ -526,6 +542,7 @@ mod posture_tests {
             (KeyType::X25519, QuantumPosture::ClassicalKeyAgreement),
             (KeyType::MlDsa44, QuantumPosture::PostQuantumSigning),
             (KeyType::MlDsa65, QuantumPosture::PostQuantumSigning),
+            (KeyType::MlDsa87, QuantumPosture::PostQuantumSigning),
         ] {
             assert_eq!(key_type.posture(), expected, "{key_type:?}");
         }
@@ -538,6 +555,7 @@ mod posture_tests {
     fn only_ml_dsa_is_quantum_resistant() {
         assert!(KeyType::MlDsa44.posture().is_quantum_resistant());
         assert!(KeyType::MlDsa65.posture().is_quantum_resistant());
+        assert!(KeyType::MlDsa87.posture().is_quantum_resistant());
         assert!(!KeyType::Ed25519.posture().is_quantum_resistant());
         assert!(!KeyType::P256.posture().is_quantum_resistant());
         assert!(!KeyType::X25519.posture().is_quantum_resistant());

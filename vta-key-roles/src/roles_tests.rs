@@ -21,6 +21,7 @@ fn key(role: IdentityKeyRole, key_type: KeyType, fill: u8) -> RoleKey {
         KeyType::P256 => 33,
         KeyType::Mldsa44 => 1312,
         KeyType::Mldsa65 => 1952,
+        KeyType::Mldsa87 => 2592,
         _ => 32,
     };
     let mut public_key = vec![fill; len];
@@ -110,8 +111,9 @@ fn vti_key_075_no_role_permits_a_capability_relationship() {
     }
 }
 
-/// CONVENTIONS §2.2: signing roles take ed25519, p256, mldsa44, mldsa65;
-/// `messaging` takes x25519 only, and no signing role takes x25519.
+/// CONVENTIONS §2.2: signing roles take ed25519, p256, mldsa44, mldsa65, mldsa87,
+/// except `attestation`, which refuses mldsa87 until a Data Integrity suite
+/// signs with it; `messaging` takes x25519 only, and no signing role takes x25519.
 #[test]
 fn conventions_2_2_algorithms_by_role() {
     let signing = [
@@ -119,6 +121,7 @@ fn conventions_2_2_algorithms_by_role() {
         KeyType::P256,
         KeyType::Mldsa44,
         KeyType::Mldsa65,
+        KeyType::Mldsa87,
     ];
     for role in [
         IdentityKeyRole::Attestation,
@@ -126,7 +129,11 @@ fn conventions_2_2_algorithms_by_role() {
         IdentityKeyRole::Update,
     ] {
         let reg = registry::registration(role).unwrap();
-        assert!(signing.iter().all(|k| reg.accepts(*k)), "{role}");
+        let expected = |k: &KeyType| role != IdentityKeyRole::Attestation || *k != KeyType::Mldsa87;
+        assert!(
+            signing.iter().all(|k| reg.accepts(*k) == expected(k)),
+            "{role}"
+        );
         assert!(!reg.accepts(KeyType::X25519), "{role}");
     }
     let messaging = registry::registration(IdentityKeyRole::Messaging).unwrap();
@@ -343,10 +350,11 @@ fn post_quantum_keys_render_as_multikey_under_their_codec() {
     for kt in [
         KeyType::Mldsa44,
         KeyType::Mldsa65,
+        KeyType::Mldsa87,
         KeyType::Ed25519,
         KeyType::P256,
     ] {
-        let k = key(IdentityKeyRole::Attestation, kt, 3);
+        let k = key(IdentityKeyRole::Operational, kt, 3);
         let pkmb = public_key_multibase(kt, &k.public_key).unwrap();
         assert_eq!(key_type_of_multikey(&pkmb), Some(kt));
         let doc = render(&base(), &[k], &[], &Assurance::RoleSeparated).unwrap();

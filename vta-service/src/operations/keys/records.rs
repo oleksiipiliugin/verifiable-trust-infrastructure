@@ -1268,6 +1268,64 @@ mod tests {
         assert_eq!(result.key_id, "test-p256");
     }
 
+    /// An `mldsa87` key is derived from the seed, reads back as an ML-DSA-87
+    /// Multikey (VTI-KEY-011, VTI-KEY-012), and is a different key from every
+    /// other algorithm at the same path.
+    #[tokio::test]
+    async fn test_create_key_mldsa87() {
+        let h = TestHarness::new().await;
+        let auth = h.super_admin_auth();
+
+        let result = create_key(
+            &h.keys_ks,
+            &h.internal_ks,
+            &h.contexts_ks,
+            &h.engine,
+            &h.audit,
+            &h.acl_ks,
+            &auth,
+            CreateKeyParams {
+                owner_handle: None,
+                internal: false,
+                key_type: KeyType::MlDsa87,
+                derivation_path: None,
+                key_id: Some("test-mldsa87".into()),
+                mnemonic: None,
+                label: None,
+                context_id: Some("test-ctx".into()),
+            },
+            "test",
+        )
+        .await
+        .expect("create_key should succeed");
+        assert_eq!(result.key_type, KeyType::MlDsa87);
+
+        let record = get_key(&h.keys_ks, &auth, "test-mldsa87", "test")
+            .await
+            .expect("the key reads back");
+        assert_eq!(record.key_type, KeyType::MlDsa87);
+        assert_eq!(record.public_key, result.public_key);
+        let (_base, bytes) = multibase::decode(&record.public_key).expect("multibase");
+        assert_eq!(&bytes[..2], &[0x92, 0x24], "mldsa-87-pub (0x1212)");
+        assert_eq!(bytes.len() - 2, 2592, "FIPS 204 ML-DSA-87 public key");
+
+        let seed_id = record.seed_id.expect("a derived key records its seed");
+        let path = &record.derivation_path;
+        let at = |key_type: KeyType| {
+            let h = &h;
+            async move {
+                h.engine
+                    .public_key_at(&h.keys_ks, seed_id, path, &key_type)
+                    .await
+                    .expect("derives")
+            }
+        };
+        assert_eq!(at(KeyType::MlDsa87).await, record.public_key);
+        for other in [KeyType::MlDsa44, KeyType::MlDsa65, KeyType::Ed25519] {
+            assert_ne!(at(other.clone()).await, record.public_key, "{other}");
+        }
+    }
+
     /// Regression test for the missing role floor on `get_key` /
     /// `list_keys`. A Monitor-role caller (intended for metrics +
     /// health endpoints only) must not be able to read key records,

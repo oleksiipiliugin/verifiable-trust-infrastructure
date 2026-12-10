@@ -10140,7 +10140,7 @@ mod pqc_key_type_conformance {
     #[test]
     #[allow(deprecated)] // keys/show/0.1 is still served beside 0.2
     fn a_post_quantum_key_record_validates_against_the_published_schema() {
-        for key_type in [KeyType::MlDsa44, KeyType::MlDsa65] {
+        for key_type in [KeyType::MlDsa44, KeyType::MlDsa65, KeyType::MlDsa87] {
             let record = KeyRecord {
                 owner: None,
                 owner_handle: None,
@@ -10155,6 +10155,21 @@ mod pqc_key_type_conformance {
                      schema: {e}\n\nThe published `keyType` enumeration does not \
                      list this value. Check that this workspace's trust-tasks-rs \
                      carries the widened keys/_shared/0.1 component."
+                )
+            });
+
+            // keys/show/0.2 (keys/_shared/0.2), the version an owned key is read through.
+            let owned = to_v(GetKeyResponseBody {
+                key: Some(KeyRecord {
+                    key_type: key_type.clone(),
+                    ..owned_key_record()
+                }),
+            });
+            validates::<specs::keys::show::v0_2::Response>(&owned).unwrap_or_else(|e| {
+                panic!(
+                    "a {key_type} KeyRecord was refused by the keys/show/0.2 response \
+                     schema: {e}\n\nThe vendored keys/_shared/0.2 `keyType` enumeration \
+                     does not list this value."
                 )
             });
         }

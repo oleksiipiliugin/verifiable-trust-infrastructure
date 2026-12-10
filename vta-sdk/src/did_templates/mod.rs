@@ -134,7 +134,7 @@ pub struct KeySlot {
     pub purpose: KeyPurpose,
     /// Acceptable algorithms, most preferred first. Names match
     /// `vta_sdk::keys::KeyType`'s serde spelling (`ed25519`, `x25519`, `p256`,
-    /// `mldsa44`, `mldsa65`).
+    /// `mldsa44`, `mldsa65`, `mldsa87`).
     pub algorithms: Vec<String>,
     /// Whether the document publishes this key. True unless the template says
     /// otherwise, and only the `signing` slot may say otherwise.
