@@ -273,17 +273,20 @@ impl SigningSecret {
             });
         }
         held.copy_from_slice(seed);
-        let public = affinidi_crypto::ml_dsa::generate_ml_dsa_87(Some(&held))
-            .public_bytes
-            .clone()
-            .into_boxed_slice()
-            .try_into()
-            .map_err(|_| SecretError::Invalid("ML-DSA-87 public key length".into()))?;
         let key = affinidi_crypto::ml_dsa::MlDsaExpandedKey::from_seed(
             affinidi_crypto::KeyType::MlDsa87,
             held.as_slice(),
         )
         .map_err(|e| SecretError::Invalid(e.to_string()))?;
+        // The public key the expansion already computed: no second key generation.
+        let affinidi_crypto::ml_dsa::MlDsaExpandedKey::MlDsa87(expanded) = &key else {
+            return Err(SecretError::Invalid("ML-DSA-87 expansion".into()));
+        };
+        let public = <[u8; ML_DSA_87_PUBLIC_KEY_LEN]>::try_from(
+            AsRef::as_ref(expanded.as_ref()).encode().as_slice(),
+        )
+        .map(Box::new)
+        .map_err(|_| SecretError::Invalid("ML-DSA-87 public key length".into()))?;
         Ok(Self {
             key: Key::MlDsa87 { key, public },
         })

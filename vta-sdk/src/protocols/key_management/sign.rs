@@ -78,7 +78,7 @@ impl std::fmt::Display for SignAlgorithm {
         match self {
             SignAlgorithm::EdDSA => write!(f, "eddsa"),
             SignAlgorithm::ES256 => write!(f, "es256"),
-            SignAlgorithm::MlDsa87 => write!(f, "ML-DSA-87"),
+            SignAlgorithm::MlDsa87 => write!(f, "mldsa87"),
         }
     }
 }
