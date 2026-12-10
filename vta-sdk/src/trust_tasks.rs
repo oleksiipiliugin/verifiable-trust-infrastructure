@@ -394,6 +394,11 @@ pub const TASK_KEYS_SIGN_CSR_0_2: &str =
 pub const TASK_KEYS_SIGN_DOCUMENT_0_2: &str =
     <vti_specs::keys::sign_document::v0_2::Payload as trust_tasks_rs::Payload>::TYPE_URI;
 
+/// `keys/sign-document/0.3` — 0.2 with the `mldsa87-jcs-2024` cryptosuite for
+/// an ML-DSA-87 key.
+pub const TASK_KEYS_SIGN_DOCUMENT_0_3: &str =
+    <vti_specs::keys::sign_document::v0_3::Payload as trust_tasks_rs::Payload>::TYPE_URI;
+
 // ─── Keys slice (spec/vta/keys/*) ────────────────────────────────────────
 
 /// `spec/vta/keys/list/1.0` — list key records (paginated, filterable).
@@ -3687,6 +3692,7 @@ pub const ALL_URIS: &[&str] = &[
     TASK_KEYS_SIGN_JWS_0_2,
     TASK_KEYS_SIGN_CSR_0_2,
     TASK_KEYS_SIGN_DOCUMENT_0_2,
+    TASK_KEYS_SIGN_DOCUMENT_0_3,
     // Seeds slice
     TASK_SEEDS_LIST_1_0,
     TASK_SEEDS_ROTATE_1_0,

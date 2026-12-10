@@ -619,13 +619,14 @@ When adding a flow, add it here and a line to the root index.
   `sign-jws` / `sign-csr` **only**: `sign` is not accepted, because this VTA
   frames `keys/sign` payloads and the specs say such a custodian SHOULD NOT
   widen `sign` into either.
-- **Documents** (`keys/sign-document/0.1`: credentials, a member's external
-  directory card): an `eddsa-jcs-2022` proof made **only as the DID the
+- **Documents** (`keys/sign-document/0.1`–`0.3`: credentials, a member's external
+  directory card): an `eddsa-jcs-2022` proof (or, at 0.3 with an ML-DSA-87
+  key, `mldsa87-jcs-2024`; the key decides) made **only as the DID the
   document names** (`issuer` / `controller`), with a key that DID's own document
   lists under the requested purpose. That document is never taken from the
   request — `did:key` / `did:peer` from the identifier, a `did:webvh` this VTA
   minted from its own log (`persona::own_document`), else resolved. The VTA
-  builds the proof configuration and the 64 bytes of hash data
+  builds the proof configuration and the hash data
   (`sign_formats`), signed as `ProtocolDefined`. Gated on `sign-document`
   **only**; never sign a document that names no signer or already has a proof,
   nor one that carries the member's authority — `auth/oob/{identify,grant}` or

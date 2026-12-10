@@ -52,6 +52,7 @@ const OWNER_AWARE: &[&str] = &[
     vta_sdk::trust_tasks::TASK_KEYS_SIGN_JWS_0_2,
     vta_sdk::trust_tasks::TASK_KEYS_SIGN_CSR_0_2,
     vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_2,
+    vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_3,
 ];
 
 /// Whether `doc` is a `keys/*` version under owner namespaces: its records

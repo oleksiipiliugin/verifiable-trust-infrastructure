@@ -1617,6 +1617,46 @@ fn table() -> Vec<(&'static str, Conformance)> {
             },
         ),
         (
+            uris::TASK_KEYS_SIGN_DOCUMENT_0_3,
+            // An `mldsa87-jcs-2024` proof as `vta_signing` makes it, from an
+            // ML-DSA-87 key.
+            {
+                let document = serde_json::json!({
+                    "@context": ["https://www.w3.org/ns/credentials/v2"],
+                    "type": ["VerifiableCredential"],
+                    "issuer": "did:example:community",
+                    "credentialSubject": { "id": "did:example:member" }
+                });
+                let secret = vta_signing::SigningSecret::ml_dsa_87_from_slice(&[0x87; 32])
+                    .expect("a 32-byte seed");
+                let secured = vta_signing::di::sign_document(
+                    &secret,
+                    &document,
+                    "did:example:community#key-pq",
+                    "assertionMethod",
+                    "2026-10-18T09:00:01Z",
+                    None,
+                    None,
+                )
+                .expect("signs");
+                checked!(
+                    specs::keys::sign_document::v0_3::Payload,
+                    specs::keys::sign_document::v0_3::Response,
+                    serde_json::json!({
+                        "keyId": "community-mldsa87",
+                        "keyOwner": OWNER_DID,
+                        "document": document
+                    }),
+                    serde_json::json!({
+                        "keyId": "community-mldsa87",
+                        "signerDid": "did:example:community",
+                        "document": secured.document,
+                        "proof": secured.proof
+                    })
+                )
+            },
+        ),
+        (
             uris::TASK_KEYS_SIGN_CSR_0_1,
             checked!(
                 specs::keys::sign_csr::v0_1::Payload,

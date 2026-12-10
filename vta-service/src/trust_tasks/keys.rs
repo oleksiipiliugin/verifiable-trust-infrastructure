@@ -858,9 +858,11 @@ pub(super) async fn handle_sign_csr(
     }
 }
 
-/// Handler for `keys/sign-document/0.1` — an `eddsa-jcs-2022` proof over a
-/// document that names its signer, from a key that never leaves the VTA. The
-/// document is read as received: every member of it is signed as given.
+/// Handler for `keys/sign-document/0.1`, `0.2` and `0.3` — a Data Integrity
+/// proof over a document that names its signer, from a key that never leaves
+/// the VTA. 0.1 and 0.2 make `eddsa-jcs-2022` with an Ed25519 key; 0.3 also
+/// makes `mldsa87-jcs-2024` with an ML-DSA-87 key, the key deciding the suite.
+/// The document is read as received: every member of it is signed as given.
 pub(super) async fn handle_sign_document(
     state: &AppState,
     auth: &AuthClaims,
@@ -869,13 +871,26 @@ pub(super) async fn handle_sign_document(
     use vta_sdk::protocols::key_management::sign_document::{
         SignDocumentPayload, SignDocumentResponse, error_codes,
     };
+    use vta_sdk::specs::keys::sign_document::v0_3;
+    use vta_signing::di::Cryptosuite;
 
     if let Err(e) = auth.require_write() {
         return app_error_to_reject(&doc, e);
     }
-    if let Err(resp) = parse_payload::<SignDocumentPayload>(&doc) {
+    let v0_3 = doc.type_uri.to_string() == vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_3;
+    let parsed = if v0_3 {
+        parse_payload::<v0_3::Payload>(&doc).map(drop)
+    } else {
+        parse_payload::<SignDocumentPayload>(&doc).map(drop)
+    };
+    if let Err(resp) = parsed {
         return resp;
     }
+    let suites: &[Cryptosuite] = if v0_3 {
+        &[Cryptosuite::EddsaJcs2022, Cryptosuite::MlDsa87Jcs2024]
+    } else {
+        &[Cryptosuite::EddsaJcs2022]
+    };
     let named = match key_names::resolve(state, auth, &doc).await {
         Ok(n) => n,
         Err(resp) => return resp,
@@ -889,7 +904,8 @@ pub(super) async fn handle_sign_document(
         );
     };
     let text = |k: &str| doc.payload.get(k).and_then(Value::as_str);
-    let signed = operations::keys::sign_document(
+    let signed = operations::keys::sign_document_under(
+        suites,
         &state.keys_ks,
         &state.imported_ks,
         &state.internal_ks,
@@ -920,8 +936,13 @@ pub(super) async fn handle_sign_document(
             // Through the generated response, so an answer its schema refuses
             // is never sent — but sent as built: the document is the bytes the
             // proof covers.
-            match serde_json::from_value::<SignDocumentResponse>(body.clone()) {
-                Ok(_) => success_response(&doc, body),
+            let checked = if v0_3 {
+                serde_json::from_value::<v0_3::Response>(body.clone()).map(drop)
+            } else {
+                serde_json::from_value::<SignDocumentResponse>(body.clone()).map(drop)
+            };
+            match checked {
+                Ok(()) => success_response(&doc, body),
                 Err(e) => reject_with(
                     &doc,
                     RejectReason::InternalError {
@@ -930,26 +951,42 @@ pub(super) async fn handle_sign_document(
                 ),
             }
         }
-        Err(refusal) => protocol_sign_refusal(
-            &doc,
-            &named,
-            refusal,
-            ProtocolSignCodes {
-                not_found: error_codes::NOT_FOUND,
-                invalid_argument: error_codes::INVALID_ARGUMENT,
-                failed_precondition: error_codes::FAILED_PRECONDITION,
-                key_type_unsupported: error_codes::KEY_TYPE_UNSUPPORTED,
-                header_member_forbidden: None,
-                payload_invalid: None,
-                subject_invalid: None,
-                document: Some(DocumentSignCodes {
-                    proof_present: error_codes::PROOF_PRESENT,
-                    document_invalid: error_codes::DOCUMENT_INVALID,
-                    issuer_mismatch: error_codes::ISSUER_MISMATCH,
-                    purpose_not_authorized: error_codes::PURPOSE_NOT_AUTHORIZED,
-                }),
-            },
-        ),
+        Err(refusal) => {
+            let codes = if v0_3 {
+                ProtocolSignCodes {
+                    not_found: v0_3::error_codes::NOT_FOUND,
+                    invalid_argument: v0_3::error_codes::INVALID_ARGUMENT,
+                    failed_precondition: v0_3::error_codes::FAILED_PRECONDITION,
+                    key_type_unsupported: v0_3::error_codes::KEY_TYPE_UNSUPPORTED,
+                    header_member_forbidden: None,
+                    payload_invalid: None,
+                    subject_invalid: None,
+                    document: Some(DocumentSignCodes {
+                        proof_present: v0_3::error_codes::PROOF_PRESENT,
+                        document_invalid: v0_3::error_codes::DOCUMENT_INVALID,
+                        issuer_mismatch: v0_3::error_codes::ISSUER_MISMATCH,
+                        purpose_not_authorized: v0_3::error_codes::PURPOSE_NOT_AUTHORIZED,
+                    }),
+                }
+            } else {
+                ProtocolSignCodes {
+                    not_found: error_codes::NOT_FOUND,
+                    invalid_argument: error_codes::INVALID_ARGUMENT,
+                    failed_precondition: error_codes::FAILED_PRECONDITION,
+                    key_type_unsupported: error_codes::KEY_TYPE_UNSUPPORTED,
+                    header_member_forbidden: None,
+                    payload_invalid: None,
+                    subject_invalid: None,
+                    document: Some(DocumentSignCodes {
+                        proof_present: error_codes::PROOF_PRESENT,
+                        document_invalid: error_codes::DOCUMENT_INVALID,
+                        issuer_mismatch: error_codes::ISSUER_MISMATCH,
+                        purpose_not_authorized: error_codes::PURPOSE_NOT_AUTHORIZED,
+                    }),
+                }
+            };
+            protocol_sign_refusal(&doc, &named, refusal, codes)
+        }
     }
 }
 

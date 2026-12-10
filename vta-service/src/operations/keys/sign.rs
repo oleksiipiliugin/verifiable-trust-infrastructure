@@ -3,6 +3,7 @@
 //! (`derive-and-sign*`).
 
 use super::*;
+use vta_signing::di::Cryptosuite;
 
 /// Sign a payload using a VTA-managed key.
 ///
@@ -751,8 +752,11 @@ pub struct SignedDocument {
 /// (`keys/sign-document` item 10).
 pub(super) const DOCUMENT_CREATED_WINDOW: chrono::Duration = chrono::Duration::minutes(5);
 
-/// `keys/sign-document/0.1`: an `eddsa-jcs-2022` Data Integrity proof over a
-/// JSON document, from a key that never leaves the VTA, made **only as the DID
+/// The `maxLength` of `keys/sign-document/0.3`'s response `signerDid`.
+const SIGNER_DID_MAX_CHARS: usize = 2048;
+
+/// `keys/sign-document/0.1` and `0.2`: an `eddsa-jcs-2022` Data Integrity proof
+/// over a JSON document, from a key that never leaves the VTA, made **only as the DID
 /// the document names** in `issuer` or `controller`, and only for a
 /// relationship that DID's document grants the key.
 ///
@@ -762,7 +766,7 @@ pub(super) const DOCUMENT_CREATED_WINDOW: chrono::Duration = chrono::Duration::m
 /// is never taken from the request: a `did:key`'s is read from the identifier,
 /// a `did:peer`'s derived from it, a `did:webvh` this VTA minted read from its
 /// own log, and anything else resolved. The VTA builds the proof configuration and the hash
-/// data itself ([`crate::operations::sign_formats`]) and signs those 64 bytes as
+/// data itself ([`crate::operations::sign_formats`]) and signs those bytes as
 /// [`SigningDomain::ProtocolDefined`] through the same chokepoint as
 /// `keys/sign`, so scope, the context's signing policy and its daily quota
 /// apply. The audit row names the signer, the method, the purpose, the
@@ -775,8 +779,58 @@ pub(super) const DOCUMENT_CREATED_WINDOW: chrono::Duration = chrono::Duration::m
 /// those are signed only through `vault/sign-trust-task`, which holds them to
 /// the member's approval. Refused as `permissionDenied`, after the capability
 /// gate.
+///
+/// `keys/sign-document/0.3` also signs with an ML-DSA-87 key, as
+/// `mldsa87-jcs-2024`, through [`sign_document_under`].
 #[allow(clippy::too_many_arguments)]
 pub async fn sign_document(
+    keys_ks: &KeyspaceHandle,
+    imported_ks: &KeyspaceHandle,
+    internal_ks: &KeyspaceHandle,
+    contexts_ks: &KeyspaceHandle,
+    acl_ks: &KeyspaceHandle,
+    engine: &crate::keys::engine::KeyEngine,
+    audit: &vta_audit::SharedAuditSink,
+    stores: crate::operations::persona::PersonaStores<'_>,
+    resolver: Option<&affinidi_did_resolver_cache_sdk::DIDCacheClient>,
+    auth: &AuthClaims,
+    key_id: &str,
+    document: &serde_json::Value,
+    proof_purpose: Option<&str>,
+    created: Option<&str>,
+    challenge: Option<&str>,
+    domain: Option<&str>,
+    channel: &str,
+) -> Result<SignedDocument, ProtocolSignRefusal> {
+    sign_document_under(
+        &[Cryptosuite::EddsaJcs2022],
+        keys_ks,
+        imported_ks,
+        internal_ks,
+        contexts_ks,
+        acl_ks,
+        engine,
+        audit,
+        stores,
+        resolver,
+        auth,
+        key_id,
+        document,
+        proof_purpose,
+        created,
+        challenge,
+        domain,
+        channel,
+    )
+    .await
+}
+
+/// [`sign_document`] under the cryptosuites a `keys/sign-document` version
+/// admits: the key decides the suite, and a key whose suite is not in `suites`
+/// is `keyTypeUnsupported`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sign_document_under(
+    suites: &[Cryptosuite],
     keys_ks: &KeyspaceHandle,
     imported_ks: &KeyspaceHandle,
     internal_ks: &KeyspaceHandle,
@@ -820,13 +874,27 @@ pub async fn sign_document(
     }
     // Items 3 – 4: the document alone.
     let signer = document_signer(document)?;
-    // Items 5 – 7: the key — in scope, active, and Ed25519 (the one key type
-    // `eddsa-jcs-2022` has).
-    let (record, _, _) = protocol_signing_key(keys_ks, auth, key_id).await?;
-    if record.key_type != KeyType::Ed25519 {
-        return Err(ProtocolSignRefusal::KeyTypeUnsupported(record.key_type));
+    // Items 5 – 7: the key — in scope, active, and of a type whose suite this
+    // version admits; the key alone decides the suite.
+    let (record, algorithm, _) = protocol_signing_key(keys_ks, auth, key_id).await?;
+    // Item 6 of 0.3, the only version admitting ML-DSA-87: a signer DID longer
+    // than the response's `signerDid` admits (an ML-DSA `did:key`) is refused
+    // before anything is signed.
+    if suites.contains(&Cryptosuite::MlDsa87Jcs2024) && signer.len() > SIGNER_DID_MAX_CHARS {
+        return Err(ProtocolSignRefusal::KeyNotActive(format!(
+            "the signer DID is {} characters, longer than the {SIGNER_DID_MAX_CHARS} a \
+             keys/sign-document response admits; sign as a shorter DID, such as a did:webvh",
+            signer.len()
+        )));
     }
-    let key = vta_sdk::did_key::decode_ed25519_public_key_multibase(&record.public_key)
+    let Some(suite) = core_algorithm(&algorithm)
+        .ok()
+        .and_then(Cryptosuite::for_algorithm)
+        .filter(|suite| suites.contains(suite))
+    else {
+        return Err(ProtocolSignRefusal::KeyTypeUnsupported(record.key_type));
+    };
+    let key = vta_signing::PublicKey::from_did_key(&record.public_key)
         .map_err(|e| AppError::Internal(format!("key {key_id}'s public key: {e}")))?;
 
     // Item 6, for a key bound to another protocol: a key that authorizes the
@@ -940,10 +1008,10 @@ pub async fn sign_document(
         None => now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
     };
 
-    // Item 11: the proof is built here, and these 64 bytes are all that is
+    // Item 11: the proof is built here, and the hash data is all that is
     // signed.
     let input = vta_signing::di::prepare_document(
-        document, &method.id, purpose, &created, challenge, domain,
+        suite, document, &method.id, purpose, &created, challenge, domain,
     )?;
     let hash_data = input.bytes();
     let detail = format!(
@@ -970,7 +1038,7 @@ pub async fn sign_document(
         auth,
         key_id,
         hash_data,
-        &SignAlgorithm::EdDSA,
+        &algorithm,
         SigningDomain::ProtocolDefined,
         channel,
         SignAuditRow {

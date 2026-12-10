@@ -234,10 +234,11 @@ pub const RETRY_SAFETY: &[(&str, RetrySafety)] = &[
     (trust_tasks::TASK_KEYS_SIGN_CSR_0_1, ReadOnly),
     (trust_tasks::TASK_KEYS_SIGN_CSR_0_2, ReadOnly),
     // The same document and proof configuration hash to the same bytes, and
-    // Ed25519 signs them the same way; with `created` left to the VTA a retry
-    // is another valid proof. Nothing durable beyond the audit row.
+    // Ed25519 and ML-DSA-87 sign them the same way; with `created` left to the
+    // VTA a retry is another valid proof. Nothing durable beyond the audit row.
     (trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_1, ReadOnly),
     (trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_2, ReadOnly),
+    (trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_3, ReadOnly),
     (trust_tasks::TASK_KEYS_DERIVE_AND_SIGN_0_1, ReadOnly),
     (
         trust_tasks::TASK_KEYS_DERIVE_AND_SIGN_DOCUMENT_0_1,

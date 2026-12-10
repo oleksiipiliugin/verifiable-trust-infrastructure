@@ -1,6 +1,6 @@
 [package]
 name = "vta-signing"
-description = "VTA signing core — Ed25519, P-256 and ML-DSA-87 signatures, JWS and eddsa-jcs-2022 Data Integrity bytes, built in one place for the VTA and for anything that signs as it"
+description = "VTA signing core — Ed25519, P-256 and ML-DSA-87 signatures, JWS and eddsa-jcs-2022 / mldsa87-jcs-2024 Data Integrity bytes, built in one place for the VTA and for anything that signs as it"
 readme = "README.md"
 version = "0.1.0"
 edition.workspace = true

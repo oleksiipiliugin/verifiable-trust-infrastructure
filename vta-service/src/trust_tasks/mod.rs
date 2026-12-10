@@ -3206,6 +3206,9 @@ dispatch_table! {
     // The same task under owner namespaces (VTI-B084).
     vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_2 => keys::handle_sign_document
         [ None None true ],
+    // 0.2 with `mldsa87-jcs-2024` for an ML-DSA-87 key.
+    vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_3 => keys::handle_sign_document
+        [ None None true ],
     vta_sdk::trust_tasks::TASK_KEYS_DERIVE_AND_SIGN_0_1 => keys::handle_derive_and_sign
         [ Mutating None true ],
     vta_sdk::trust_tasks::TASK_KEYS_DERIVE_AND_SIGN_DOCUMENT_0_1 => keys::handle_derive_and_sign_document

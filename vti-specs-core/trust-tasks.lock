@@ -1221,6 +1221,12 @@ type_uri = "https://trusttasks.org/spec/keys/sign-document/0.2"
 digest = "sha256:5809aaffcb378d021cf08516d3b683d270c16206a03ea1bccc1af486b70652a8"
 
 [[task]]
+slug = "keys/sign-document"
+version = "0.3"
+type_uri = "https://trusttasks.org/spec/keys/sign-document/0.3"
+digest = "sha256:9fea18b15fabce04ede7d430dd6e41c637fe847cd47c90f24b48e426087535b7"
+
+[[task]]
 slug = "keys/sign-jws"
 version = "0.1"
 type_uri = "https://trusttasks.org/spec/keys/sign-jws/0.1"

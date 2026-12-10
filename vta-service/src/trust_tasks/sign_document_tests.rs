@@ -1,4 +1,4 @@
-//! `keys/sign-document/0.1` through its handler: proofs made as the DID a
+//! `keys/sign-document/0.1` (and `0.3`'s ML-DSA-87 proofs) through its handler: proofs made as the DID a
 //! document names — a `did:key` and a `did:peer` persona this VTA holds — that a
 //! Data Integrity verifier accepts, and every refusal the specification
 //! declares, asserted by its wire code.
@@ -336,6 +336,171 @@ async fn sign_document_refuses_what_its_specification_declares() {
         code(&f.sign_document(f.credential()).await),
         "keys/sign-document:failedPrecondition"
     );
+}
+
+/// Mint a key of `key_type` in `CTX`, given to the fixture's caller; its
+/// record.
+async fn minted(
+    f: &Fixture,
+    key_id: &str,
+    key_type: vta_keys::KeyType,
+) -> vta_sdk::keys::KeyRecord {
+    crate::operations::keys::create_key(
+        &f.state.keys_ks,
+        &f.state.internal_ks,
+        &f.state.contexts_ks,
+        &f.state.key_engine,
+        &f.state.audit_sink,
+        &f.state.acl_ks,
+        &crate::test_support::super_admin_claims(),
+        crate::operations::keys::CreateKeyParams {
+            owner_handle: None,
+            // ML-DSA-87 keys are derived from the seed, never internal.
+            internal: key_type != vta_keys::KeyType::MlDsa87,
+            key_type,
+            derivation_path: None,
+            key_id: Some(key_id.into()),
+            mnemonic: None,
+            label: None,
+            context_id: Some(CTX.into()),
+        },
+        "test",
+    )
+    .await
+    .expect("mint the key");
+    crate::test_support::give_key_to(&f.state, key_id, &f.auth.did).await;
+    f.state
+        .keys_ks
+        .get(crate::keys::store_key(key_id))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// `payload` as `keys/sign-document/0.3`.
+async fn sign_v0_3(f: &Fixture, payload: Value) -> TrustTaskOutcome {
+    let uri: TypeUri = vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_3
+        .parse()
+        .expect("task uri");
+    let doc = TrustTask::new(format!("urn:uuid:{}", uuid::Uuid::new_v4()), uri, payload);
+    handle_sign_document(&f.state, &f.auth, doc).await
+}
+
+/// `keys/sign-document/0.3`: an ML-DSA-87 key makes an `mldsa87-jcs-2024`
+/// proof, as the DID whose document lists it, that verifies under that key.
+/// The DID is a `did:webvh` this VTA holds: an ML-DSA-87 `did:key` is longer
+/// than the 2,048 characters the response's `signerDid` admits.
+#[cfg(feature = "webvh")]
+#[tokio::test]
+async fn an_ml_dsa_87_key_signs_mldsa87_jcs_2024_under_0_3() {
+    let f = Fixture::new().await;
+    let record = minted(&f, "pq-key", vta_keys::KeyType::MlDsa87).await;
+    let signer = "did:webvh:QmPostQuantum:example.com";
+    hold_log(&f.state, signer, &record.public_key, &[]).await;
+    let mut credential = f.credential();
+    credential["issuer"] = signer.into();
+
+    let out = sign_v0_3(
+        &f,
+        serde_json::json!({ "keyId": "pq-key", "document": credential }),
+    )
+    .await;
+    let b = body(&out);
+    assert!(out.status.is_success(), "{b:#}");
+    let p = &b["payload"];
+    assert_eq!(p["signerDid"], signer);
+    assert_eq!(p["proof"]["cryptosuite"], "mldsa87-jcs-2024");
+    assert_eq!(p["proof"]["verificationMethod"], format!("{signer}#key-0"));
+    assert_eq!(p["proof"]["@context"], credential["@context"]);
+    assert_eq!(p["document"]["proof"], p["proof"]);
+    let key = vta_signing::PublicKey::from_did_key(&record.public_key).unwrap();
+    assert_eq!(
+        vta_signing::di::verify_document(&p["document"], &key),
+        Ok(())
+    );
+}
+
+/// 0.3 keeps 0.2's Ed25519 proof, and refuses a key whose type has no suite;
+/// 0.2 makes no ML-DSA-87 proof.
+#[tokio::test]
+async fn sign_document_0_3_refuses_a_key_type_without_a_suite_and_0_2_refuses_ml_dsa_87() {
+    let f = Fixture::new().await;
+
+    let ed = sign_v0_3(
+        &f,
+        serde_json::json!({ "keyId": f.key_id, "document": f.credential() }),
+    )
+    .await;
+    let b = body(&ed);
+    assert!(ed.status.is_success(), "{b:#}");
+    assert_eq!(b["payload"]["proof"]["cryptosuite"], "eddsa-jcs-2022");
+    verifies(&b["payload"]["document"], ProofPurpose::AssertionMethod).await;
+
+    minted(&f, "p256-key", vta_keys::KeyType::P256).await;
+    let p256 = sign_v0_3(
+        &f,
+        serde_json::json!({ "keyId": "p256-key", "document": f.credential() }),
+    )
+    .await;
+    assert_eq!(code(&p256), "keys/sign-document:keyTypeUnsupported");
+    assert_eq!(details(&p256)["keyType"], "p256");
+
+    let record = minted(&f, "pq-key", vta_keys::KeyType::MlDsa87).await;
+    let mut credential = f.credential();
+    credential["issuer"] = format!("did:key:{}", record.public_key).into();
+    let uri: TypeUri = vta_sdk::trust_tasks::TASK_KEYS_SIGN_DOCUMENT_0_2
+        .parse()
+        .expect("task uri");
+    let doc = TrustTask::new(
+        format!("urn:uuid:{}", uuid::Uuid::new_v4()),
+        uri,
+        serde_json::json!({ "keyId": "pq-key", "document": credential }),
+    );
+    let out = handle_sign_document(&f.state, &f.auth, doc).await;
+    assert_eq!(code(&out), "keys/sign-document:keyTypeUnsupported");
+    assert_eq!(details(&out)["keyType"], "mldsa87");
+}
+
+/// The audit rows that record a `keys/sign-document` signature.
+async fn signed_rows(state: &AppState) -> usize {
+    state
+        .audit_ks
+        .prefix_iter_raw("log:")
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|(_, v)| String::from_utf8_lossy(v).contains("keys.sign-document"))
+        .count()
+}
+
+/// `keys/sign-document/0.3` item 6: an ML-DSA-87 key signing as its own
+/// `did:key`, longer than the 2,048 characters `signerDid` admits, is refused
+/// `failedPrecondition` before anything is signed.
+#[tokio::test]
+async fn sign_document_0_3_refuses_an_ml_dsa_87_did_key_signer_before_signing() {
+    let f = Fixture::new().await;
+    let record = minted(&f, "pq-key", vta_keys::KeyType::MlDsa87).await;
+    let signer = format!("did:key:{}", record.public_key);
+    assert!(signer.len() > 2048, "{}", signer.len());
+    let mut credential = f.credential();
+    credential["issuer"] = signer.into();
+
+    let out = sign_v0_3(
+        &f,
+        serde_json::json!({ "keyId": "pq-key", "document": credential }),
+    )
+    .await;
+    assert_eq!(code(&out), "keys/sign-document:failedPrecondition");
+    assert_eq!(signed_rows(&f.state).await, 0);
+
+    // A signature is audited, so the count above saw none.
+    let ed = sign_v0_3(
+        &f,
+        serde_json::json!({ "keyId": f.key_id, "document": f.credential() }),
+    )
+    .await;
+    assert!(ed.status.is_success(), "{:#}", body(&ed));
+    assert_eq!(signed_rows(&f.state).await, 1);
 }
 
 /// `sign` is not `sign-document`: a holder narrowed to the general oracle is
